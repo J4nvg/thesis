@@ -971,3 +971,52 @@ def test_the_sweep_keeps_cv_single_seed_and_sweeps_the_test_stage(
     assert by_stage["cv"] == [42]                     # §5.4: CV is single-seed
     assert sorted(by_stage["test"]) == [1, 42]        # stochastic -> swept
     assert len({o.stage_hash for o in outcomes if o.stage == "test"}) == 2
+
+
+# --------------------------------------------------------------------------- #
+# point-in-time tiers (+tiers.mode=weekly, peer review Dec 2026)
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("paradigm", ["global", "activity"])
+def test_weekly_tiers_run_the_hurdle_with_point_in_time_statics(
+    monkeypatch, hurdle_cfg, hurdle_data, store, paradigm
+) -> None:
+    from strikecast.backtest import grouping
+    from strikecast.config.schema import TiersConfig
+    from strikecast.data.tiers import TierOracle
+    from strikecast.pipeline import tier_context
+
+    dates = hurdle_data.bundle.target_full[0].time_index
+    t = np.arange(len(dates))
+    days = pd.DataFrame(  # delta quiet, alpha busy: the reverse of the paper map
+        {
+            "alpha": (t % 10 != 0).astype(int),
+            "beta": (t % 10 == 0).astype(int),
+            "delta": (t % 50 == 0).astype(int),
+            "gamma": (t % 3 == 0).astype(int),
+        },
+        index=dates,
+    )
+    monkeypatch.setattr(tier_context, "_oracle", lambda *args: TierOracle(days))
+    patch_spec(monkeypatch, hurdle_spec())
+    built: list[list[int]] = []
+    original = grouping.TierRegroupingForecaster.fit
+
+    def spy(self, train_series, *, cutoff):
+        original(self, train_series, cutoff=cutoff)
+        built.append(sorted(map(tuple, self.history[-1][1].values())))
+
+    monkeypatch.setattr(grouping.TierRegroupingForecaster, "fit", spy)
+    cfg = hurdle_cfg.model_copy(update={"tiers": TiersConfig()})
+    outcome = composite_stage.run_composite_stage(
+        cfg, "hurdle", paradigm, 42, "cv", hurdle_data, store=store
+    )
+    assert outcome.n_folds == EXPECTED_CV_FOLDS
+    preds = store.load_predictions(_key(cfg, paradigm), "cv", legacy_order=True)
+    assert set(preds.channels) == {"prob", "count", "hurdle"}
+    assert preds.for_channel("hurdle").frame["y_pred"].notna().all()
+    if paradigm == "activity":
+        # regions in bundle order alpha, beta, delta, gamma: the point-in-time
+        # tiers put alpha alone at the top, not delta (paper tier 3)
+        assert built == [[(0,), (1, 2), (3,)]]
+    else:
+        assert built == []

@@ -522,7 +522,18 @@ def _gbdt(
     targets = list(bundle.target_full)
     past = list(bundle.past_covs)
     future = list(bundle.future_covs)
-    groups = partition(data.region_names, paradigm, data.activity_by_region)  # type: ignore[arg-type]
+    activity = data.activity_by_region
+    from strikecast.pipeline.tier_context import tier_statics  # noqa: PLC0415
+
+    statics = tier_statics(cfg, data.region_names, targets, data.activity_by_region)
+    if statics is not None:
+        # +tiers.mode=weekly: this fit sees every day, so the point-in-time
+        # tiers are the full-window ones, for the static and the grouping.
+        activity = statics.oracle.end()
+        cutoff = targets[0].end_time() + targets[0].freq
+        targets = statics.bind(data.region_names)(targets, cutoff)
+        logger.info("importance: full-window point-in-time tiers %s", activity)
+    groups = partition(data.region_names, paradigm, activity)  # type: ignore[arg-type]
     ctx = make_run_context(cfg, model_name, seed, data)
 
     frames: list[pd.DataFrame] = []

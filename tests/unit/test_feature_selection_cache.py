@@ -423,3 +423,52 @@ def test_panel_hash_follows_the_input_file_content(tmp_path) -> None:
     (fixed / "regions.txt").write_text("y", encoding="utf-8")
     assert data_stage._panel_hash(cfg) != changed
     assert data_stage.input_digests(cfg)["master_combined_timeseries.parquet"] is not None
+
+
+# --------------------------------------------------------------------------- #
+# point-in-time tiers (+tiers.mode=weekly, peer review Dec 2026)
+# --------------------------------------------------------------------------- #
+def test_weekly_tiers_select_on_the_tiers_at_the_end_of_training(
+    tmp_path, bundles, monkeypatch
+) -> None:
+    from strikecast.config.schema import TiersConfig
+    from strikecast.data import feature_selection as fs_module
+    from strikecast.data.tiers import STATIC_COL, TierOracle
+    from strikecast.pipeline import tier_context
+
+    bundle = bundles["leaky"]
+    dates = bundle.target_full[0].time_index
+    t = np.arange(len(dates))
+    # every region on a constant rate, so the end-of-training tiers are known
+    rates = {"alpha": 1, "beta": 50, "gamma": 10, "delta": 2}  # strike every n-th day
+    days = pd.DataFrame(
+        {r: (t % n == 0).astype(int) for r, n in rates.items()}, index=dates
+    )
+    oracle = TierOracle(days[bundle.region_names])
+    monkeypatch.setattr(tier_context, "_oracle", lambda *args: oracle)
+    seen: dict[str, float] = {}
+    real = fs_module.select_top_k
+
+    def spy(train_target, *args, **kwargs):
+        for name, ts in zip(bundle.region_names, train_target, strict=True):
+            seen[name] = float(ts.static_covariates[STATIC_COL].iloc[0])
+        return real(train_target, *args, **kwargs)
+
+    monkeypatch.setattr(fs_module, "select_top_k", spy)
+    static = make_cfg(tmp_path / "s")
+    weekly = static.model_copy(update={"tiers": TiersConfig()})
+    assert data_stage._features_hash(static, "p", "s") != data_stage._features_hash(
+        weekly, "p", "s"
+    )
+    made = data_stage.build_or_load_features(
+        weekly, RunStore(weekly.store.root), bundle, compute=True
+    )
+    cutoff = bundle.target_train[0].end_time() + bundle.target_train[0].freq
+    tiers = oracle.at(cutoff)
+    assert tiers == {"alpha": 3, "beta": 1, "gamma": 1, "delta": 2}  # paper: 1, 1, 2, 3
+    assert seen == {r: (tier - 1) / 2 for r, tier in tiers.items()}
+    provenance = json.loads(made.path.read_text(encoding="utf-8"))["provenance"]
+    assert provenance["tiers"] == {"mode": "weekly", "transform": "asin", "k": 3}
+    # a static-tier run never loads the weekly selection, and vice versa
+    with pytest.raises(FeatureCacheMismatch):
+        data_stage.check_selection_provenance(static, {"provenance": provenance}, made.path)

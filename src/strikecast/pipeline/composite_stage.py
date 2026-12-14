@@ -634,7 +634,7 @@ def _with_mean_importance(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def _hurdle_importances(
-    builders: Any, series: Any, train_val_end: float
+    builders: Any, series: Any, train_val_end: float, statics: Any = None
 ) -> dict[str, pd.DataFrame]:
     """Cells E and F: one clean fit on train+val, then native importances.
 
@@ -647,15 +647,21 @@ def _hurdle_importances(
     cutoff = reference.time_index[int(train_val_end * len(reference))]
     logger.info("feature importance: fitting the final heads on data up to %s", cutoff.date())
 
+    train_c = [ts.drop_after(cutoff) for ts in series.binary_targets]
+    train_r = [ts.drop_after(cutoff) for ts in series.count_targets]
+    if statics is not None:  # +tiers.mode=weekly: the tiers at the test start
+        rewrite = statics.bind(series.region_names)
+        train_c, train_r = rewrite(train_c, cutoff), rewrite(train_r, cutoff)
+
     clf = classifier_builder()
     clf.fit(
-        series=[ts.drop_after(cutoff) for ts in series.binary_targets],
+        series=train_c,
         past_covariates=series.clf_past,
         future_covariates=series.clf_future,
     )
     reg = regressor_builder()
     reg.fit(
-        series=[ts.drop_after(cutoff) for ts in series.count_targets],
+        series=train_r,
         past_covariates=series.reg_past,
         future_covariates=series.reg_future,
         sample_weight=[w.drop_after(cutoff) for w in series.weights],
@@ -812,6 +818,7 @@ def run_composite_stage(
             folds=folds,
             progress_every=progress_every,
             max_folds=max_folds,
+            statics=_tier_statics(cfg, series, data.activity_by_region),
         )
 
         preds = store.load_predictions(key, stage_name, legacy_order=True)
@@ -843,7 +850,10 @@ def run_composite_stage(
                 )
             else:
                 for name, frame in _hurdle_importances(
-                    builders, series, data.bundle.train_val_end
+                    builders,
+                    series,
+                    data.bundle.train_val_end,
+                    _tier_statics(cfg, series, data.activity_by_region),
                 ).items():
                     store.write_artifact(key, f"{name}.parquet", frame)
 
@@ -895,6 +905,34 @@ def _stage_series(
     )
 
 
+def _tier_statics(cfg: ExperimentConfig, series: Any, activity_by_region: Any) -> Any:
+    """``+tiers.mode=weekly``: the tier rewrite for this stage, else ``None``.
+
+    The encoding is read off the engine's (count / first-key) targets and
+    checked against every other target list the forecaster rewrites, so a head
+    whose static encoder differed would fail here rather than get wrong codes.
+    """
+    from strikecast.data.tiers import TierEncoding  # noqa: PLC0415
+    from strikecast.pipeline.tier_context import tier_statics  # noqa: PLC0415
+
+    statics = tier_statics(cfg, series.region_names, series.level_targets, activity_by_region)
+    if statics is None:
+        return None
+    others = (
+        [series.binary_targets]
+        if hasattr(series, "binary_targets")
+        else list(series.targets_by_key.values())
+    )
+    for targets in others:
+        other = TierEncoding.infer(targets, series.region_names, activity_by_region)
+        if other.codes != statics.encoding.codes:
+            raise ValueError(
+                f"the composite heads encode the tier differently: {other.codes} vs "
+                f"{statics.encoding.codes}"
+            )
+    return statics
+
+
 def _run_backtest(
     *,
     family: str,
@@ -907,6 +945,7 @@ def _run_backtest(
     folds: Sequence[Any],
     progress_every: int,
     max_folds: int | None,
+    statics: Any = None,
 ) -> None:
     """Drive the engine under the paradigm's partition.
 
@@ -914,16 +953,34 @@ def _run_backtest(
     engine each -- which is what the legacy ``*_per_activity`` /
     ``*_per_region`` wrappers do -- and the restored-order result is replayed
     through the same hook afterwards.
+
+    ``statics`` (``+tiers.mode=weekly``) rewrites the tier static at every
+    refit; the Activity paradigm then runs as one engine whose forecaster
+    regroups at every refit (:class:`~strikecast.backtest.grouping.
+    TierRegroupingForecaster`).
     """
-    groups = partition(series.region_names, paradigm, activity_by_region)  # type: ignore[arg-type]
+    from strikecast.pipeline.tier_context import activity_factory, attach  # noqa: PLC0415
+
+    names = list(series.region_names)
+    regroup = statics is not None and paradigm == "activity"
+    if regroup:
+        groups = partition(names, "global")
+    else:
+        groups = partition(names, paradigm, activity_by_region)  # type: ignore[arg-type]
     min_positive = min_positive_samples_for(paradigm) if family == "hurdle" else None
 
-    def build(indices: Sequence[int] | None) -> Any:
+    def _build(indices: Sequence[int] | None) -> Any:
         if family == "hurdle":
             return make_hurdle_forecaster(
                 builders, series, indices=indices, min_positive_samples=min_positive
             )
         return make_damage_forecaster(builders, series, indices=indices)
+
+    def build(indices: Sequence[int] | None) -> Any:
+        if regroup:
+            return activity_factory(lambda idx: _build(idx), statics, names)
+        members = names if indices is None else [names[i] for i in indices]
+        return attach(_build(indices), statics, members)
 
     hooks: list[Any] = [ProgressHook(progress_every)] if progress_every else []
 

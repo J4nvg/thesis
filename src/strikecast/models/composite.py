@@ -170,6 +170,10 @@ class HurdleForecaster:
         # `use_dummy = False` / `dummy_mean = 1.0` before the loop, cell 34.
         self._use_dummy: bool = False
         self._dummy_mean: Any = 1.0
+        #: Point-in-time tiers; see ``GlobalDartsForecaster.restatic``. Applied
+        #: to both heads' target slices, with the tiers of the last refit.
+        self.restatic: Callable[[list[TimeSeries], Any], list[TimeSeries]] | None = None
+        self._tier_cutoff: Any = None
 
     # ------------------------------------------------------------------ #
     # lifecycle
@@ -202,6 +206,10 @@ class HurdleForecaster:
         """Rebuild and fit both heads on the slices ending before ``cutoff``."""
         train_c = [ts.drop_after(cutoff) for ts in self.binary_targets]
         train_r = self._count_slice(train_series, cutoff)
+        if self.restatic is not None:
+            train_c = self.restatic(train_c, cutoff)
+            train_r = self.restatic(train_r, cutoff)
+            self._tier_cutoff = cutoff
 
         self._clf = self.classifier_builder()
         self._clf.fit(
@@ -262,6 +270,9 @@ class HurdleForecaster:
 
         ctx_c = [ts.drop_after(cutoff) for ts in self.binary_targets]
         ctx_r = self._count_slice(context_series, cutoff)
+        if self.restatic is not None:
+            ctx_c = self.restatic(ctx_c, self._tier_cutoff)
+            ctx_r = self.restatic(ctx_r, self._tier_cutoff)
 
         preds_c = list(
             self._clf.predict(
@@ -387,6 +398,9 @@ class MultiTargetClassifierForecaster:
         self.future_by_key = dict(future_by_key)
         self.channels: tuple[str, ...] = tuple(self.targets_by_key)
         self._models: dict[str, Any] = dict.fromkeys(self.targets_by_key)
+        #: Point-in-time tiers; see ``GlobalDartsForecaster.restatic``.
+        self.restatic: Callable[[list[TimeSeries], Any], list[TimeSeries]] | None = None
+        self._tier_cutoff: Any = None
 
     # ------------------------------------------------------------------ #
     # lifecycle
@@ -414,6 +428,9 @@ class MultiTargetClassifierForecaster:
         """Rebuild and fit one classifier per key. ``train_series`` is unused."""
         for key, targets in self.targets_by_key.items():
             train_d = [ts.drop_after(cutoff) for ts in targets]
+            if self.restatic is not None:
+                train_d = self.restatic(train_d, cutoff)
+                self._tier_cutoff = cutoff
             model = self.builder()
             model.fit(
                 series=train_d,
@@ -438,6 +455,8 @@ class MultiTargetClassifierForecaster:
                     f"MultiTargetClassifierForecaster.predict called before fit (key {key!r})"
                 )
             pred_series_d = [ts.drop_after(cutoff) for ts in targets]
+            if self.restatic is not None:
+                pred_series_d = self.restatic(pred_series_d, self._tier_cutoff)
             preds_d = model.predict(
                 n=n,
                 series=pred_series_d,

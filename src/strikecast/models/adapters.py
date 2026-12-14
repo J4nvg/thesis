@@ -136,6 +136,13 @@ class GlobalDartsForecaster:
         self.model: Any | None = None
         self.past_for_fit: list[TimeSeries] | None = None
         self.fut_for_fit: list[TimeSeries] | None = None
+        #: Point-in-time tiers (``+tiers.mode=weekly``): ``(series, cutoff) ->
+        #: series`` with the ``Activity_Level`` static rewritten to the tiers
+        #: at ``cutoff``. ``None`` (the thesis) leaves the series untouched.
+        #: The tiers of the last refit are kept for the predictions until the
+        #: next refit, like every other fitted quantity.
+        self.restatic: Callable[[list[TimeSeries], Any], list[TimeSeries]] | None = None
+        self._tier_cutoff: Any = None
 
     # -- presets ------------------------------------------------------------
     @classmethod
@@ -206,6 +213,9 @@ class GlobalDartsForecaster:
         ``drop_after(cutoff)`` to ``train_series``. It is part of the frozen
         protocol so composite forecasters can slice their auxiliary series.
         """
+        if self.restatic is not None:
+            train_series = self.restatic(list(train_series), cutoff)
+            self._tier_cutoff = cutoff
         del cutoff
         model = self.builder()
         fit_kwargs: dict[str, Any] = {"series": train_series}
@@ -231,6 +241,8 @@ class GlobalDartsForecaster:
                 "retrain on the first fold (legacy runners rely on the same)."
             )
 
+        if self.restatic is not None:
+            context_series = self.restatic(list(context_series), self._tier_cutoff)
         pred_kwargs: dict[str, Any] = {"n": n, "series": context_series}
         if self.past_for_fit is not None and model.supports_past_covariates:
             pred_kwargs["past_covariates"] = self.past_for_fit

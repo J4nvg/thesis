@@ -793,9 +793,22 @@ def _run_backtest(
     """
     from strikecast.backtest.grouping import restore_order  # noqa: PLC0415
 
+    from strikecast.pipeline.tier_context import (  # noqa: PLC0415
+        activity_factory,
+        attach,
+        tier_statics,
+    )
+
     preset = stage_cfg.adapter_for(paradigm)  # type: ignore[arg-type]
     past_covs, future_covs = _covariates(spec, data)
-    groups = partition(data.region_names, paradigm, data.activity_by_region)  # type: ignore[arg-type]
+    names = data.region_names
+    # +tiers.mode=weekly: tiers recomputed at every refit (None = thesis).
+    statics = tier_statics(cfg, names, data.bundle.target_full, data.activity_by_region)
+    if statics is not None and paradigm == "activity":
+        # one engine over all regions; the forecaster regroups at every refit
+        groups = partition(names, "global")
+    else:
+        groups = partition(names, paradigm, data.activity_by_region)  # type: ignore[arg-type]
 
     hooks: list[Any] = []
     if progress_every:
@@ -811,7 +824,16 @@ def _run_backtest(
         engine = ExpandingWindowBacktest(
             backtest_cfg, transform, hooks=[persist, *hooks, *([fold_hook] if fold_hook else [])]
         )
-        forecaster = make_forecaster(cfg, spec, model_name, params, ctx, preset=preset)
+        if statics is not None and paradigm == "activity":
+            forecaster = activity_factory(
+                lambda _indices: make_forecaster(cfg, spec, model_name, params, ctx, preset=preset),
+                statics,
+                names,
+            )
+        else:
+            forecaster = attach(
+                make_forecaster(cfg, spec, model_name, params, ctx, preset=preset), statics, names
+            )
         for i, _ in enumerate(
             engine.iter_folds(
                 forecaster,
@@ -830,7 +852,11 @@ def _run_backtest(
     for group in groups:
         logger.info("group %s (%d regions)", group.label, len(group.indices))
         engine = ExpandingWindowBacktest(backtest_cfg, transform, hooks=hooks)
-        forecaster = make_forecaster(cfg, spec, model_name, params, ctx, preset=preset)
+        forecaster = attach(
+            make_forecaster(cfg, spec, model_name, params, ctx, preset=preset),
+            statics,
+            [names[i] for i in group.indices],
+        )
         args = (
             forecaster,
             [level_targets[i] for i in group.indices],

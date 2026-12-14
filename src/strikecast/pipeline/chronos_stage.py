@@ -195,6 +195,14 @@ def prepare_chronos_data(
         inputs, target, low_prevalence_ratio=cfg.data.low_prevalence_ratio
     )
     frames = panel_to_long_frames(result.panel)
+    if cfg.tiers is not None:
+        # +tiers.mode=weekly: Chronos-2 is one predictor over all items, fit
+        # once and never refit, so it has no refit at which to recompute the
+        # tier; it gets no tier input at all rather than the full-window one.
+        from dataclasses import replace  # noqa: PLC0415
+
+        frames = replace(frames, static=None)
+        logger.info("chronos data: point-in-time tiers -> no Activity_Level static feature")
     split = split_covariates(result.panel, list(result.global_weather_columns), target)
     future = [c for c in split.future_covariates]
     # AutoGluon's view: every frame column that is neither the target nor a
@@ -208,6 +216,7 @@ def prepare_chronos_data(
         cfg.series.split.model_dump(mode="json"),
         target,
         list(frames.values.columns),
+        *([{"tiers": cfg.tiers.model_dump(mode="json")}] if cfg.tiers is not None else []),
     )
     features = FeatureSets(
         past_keep=list(past),

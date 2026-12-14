@@ -67,6 +67,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Group",
+    "TierRegroupingForecaster",
     "Paradigm",
     "RunOne",
     "partition",
@@ -225,3 +226,79 @@ def run_grouped(
             )
         )
     return restore_order(results, len(targets))
+
+
+# --------------------------------------------------------------------------- #
+# point-in-time tiers: the Activity paradigm regrouped at every refit
+# --------------------------------------------------------------------------- #
+class TierRegroupingForecaster:
+    """The Activity paradigm with tiers recomputed at every refit.
+
+    Wraps a per-group forecaster factory so that ONE engine runs over all
+    regions (``+tiers.mode=weekly``). At each refit the tiers at the cutoff
+    (:class:`strikecast.data.tiers.TierOracle`, days before the cutoff only)
+    decide the groups -- :func:`partition` with those tiers, so group order and
+    within-group order follow Q1 -- and one inner forecaster per group is built,
+    prepared on the group's covariates and fit on the group's series. Until the
+    next refit every prediction uses those groups and models, then the results
+    are scattered back to region order. A region's model can therefore change
+    between refits, its history never does: every group is trained on its
+    members' full history up to the cutoff.
+
+    ``factory(indices)`` builds the inner forecaster for the regions at those
+    positions (the composite builders slice their own series lists with them).
+    ``tiers_at(cutoff)`` returns ``region -> tier`` for every name in
+    ``region_names``.
+    """
+
+    def __init__(
+        self,
+        factory: Callable[[list[int]], Any],
+        region_names: Sequence[str],
+        tiers_at: Callable[[Any], Mapping[str, Any]],
+    ) -> None:
+        self.factory = factory
+        self.region_names = list(region_names)
+        self.tiers_at = tiers_at
+        probe = factory(list(range(len(self.region_names))))
+        self.channels: tuple[str, ...] = tuple(probe.channels)
+        if not getattr(probe, "retrains", True):
+            raise ValueError("a never-refit forecaster cannot be regrouped at refits")
+        self.retrains = True
+        self._past: list[Any] | None = None
+        self._future: list[Any] | None = None
+        self._fitted: list[tuple[Group, Any]] = []
+        #: ``cutoff -> {label: indices}`` of every refit, for the run log.
+        self.history: list[tuple[Any, dict[str, list[int]]]] = []
+
+    def prepare(self, past_covs: list[Any] | None, future_covs: list[Any] | None) -> None:
+        self._past, self._future = past_covs, future_covs
+
+    def fit(self, train_series: list[TimeSeries], *, cutoff: Any) -> None:
+        tiers = self.tiers_at(cutoff)
+        groups = partition(self.region_names, "activity", tiers)
+        fitted: list[tuple[Group, Any]] = []
+        for group in groups:
+            inner = self.factory(list(group.indices))
+            inner.prepare(take(self._past, group.indices), take(self._future, group.indices))
+            inner.fit([train_series[i] for i in group.indices], cutoff=cutoff)
+            fitted.append((group, inner))
+        self._fitted = fitted
+        self.history.append((cutoff, {g.label: list(g.indices) for g in groups}))
+
+    def predict(
+        self, n: int, context_series: list[TimeSeries], *, cutoff: Any
+    ) -> dict[str, list[TimeSeries]]:
+        if not self._fitted:
+            raise RuntimeError("TierRegroupingForecaster.predict called before fit")
+        results = [
+            (group, inner.predict(n, [context_series[i] for i in group.indices], cutoff=cutoff))
+            for group, inner in self._fitted
+        ]
+        # restore_order wants per-region lists of folds; one fold here.
+        wrapped = [
+            (group, {ch: [[p] for p in preds] for ch, preds in out.items()})
+            for group, out in results
+        ]
+        restored = restore_order(wrapped, len(self.region_names))
+        return {ch: [per_region[0] for per_region in restored[ch]] for ch in self.channels}

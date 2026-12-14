@@ -294,6 +294,10 @@ def _features_hash(cfg: ExperimentConfig, panel_hash: str, series_hash: str) -> 
         # a re-selection on a restricted pool is a different selection; every
         # other feature space keeps the publication hash (and its tuned params)
         parts.append({"feature_space": reselect.model_dump(mode="json")})
+    if cfg.tiers is not None:
+        # point-in-time tiers change the selector's static column: a different
+        # selection; unset keeps every existing hash
+        parts.append({"tiers": cfg.tiers.model_dump(mode="json")})
     return content_hash(*parts)
 
 
@@ -655,6 +659,7 @@ def selection_provenance(
             if _reselect_space(cfg) is not None
             else {}
         ),
+        **({"tiers": cfg.tiers.model_dump(mode="json")} if cfg.tiers is not None else {}),
     }
 
 
@@ -676,6 +681,11 @@ def check_selection_provenance(
     window = cfg.series.window
     provenance = payload.get("provenance")
     if provenance is None:
+        if cfg.tiers is not None:
+            raise FeatureCacheMismatch(
+                f"{source} is a thesis feature selection without provenance: it was fit "
+                "with the full-window (static) tiers and cannot serve +tiers.mode=weekly"
+            )
         if window.expdecay != "legacy_alpha":
             raise FeatureCacheMismatch(
                 f"{source} is a thesis feature selection without provenance: it was made on "
@@ -708,6 +718,8 @@ def check_selection_provenance(
         expected["transform"] = cfg.transform.kind
     if _reselect_space(cfg) is not None:
         expected["feature_space"] = _reselect_space(cfg).model_dump(mode="json")
+    # both ways: a weekly-tier selection never serves a static run either
+    expected["tiers"] = cfg.tiers.model_dump(mode="json") if cfg.tiers is not None else None
     diffs = [key for key, want in expected.items() if provenance.get(key) != want]
     if diffs:
         detail = "; ".join(
@@ -843,6 +855,24 @@ def build_or_load_features(
             kwargs["lags_future_covariates"] = None
             future_covs = None
         selector = selector.model_copy(update={"model_kwargs": kwargs})
+    from strikecast.pipeline.tier_context import tier_statics  # noqa: PLC0415
+
+    reference_tiers = bundle.activity_by_region
+    if cfg.tiers is not None and not reference_tiers:
+        from strikecast.data.load import load_inputs  # noqa: PLC0415
+
+        reference_tiers = load_inputs(cfg.data.fixed_dir, cfg.data.dataset_dir).activity_by_region
+    statics = tier_statics(cfg, bundle.region_names, bundle.target_full, reference_tiers)
+    if statics is not None:
+        # +tiers.mode=weekly: the selector is fit on the training split, so it
+        # sees the tiers at the end of training, not the full-window ones.
+        cutoff = target_train[0].end_time() + target_train[0].freq
+        target_train = statics.bind(bundle.region_names)(list(target_train), cutoff)
+        logger.info(
+            "feature selection: point-in-time tiers at %s: %s",
+            cutoff.date(),
+            statics.tiers_at(cutoff),
+        )
     selection = select_top_k(
         target_train,
         bundle.past_covs,

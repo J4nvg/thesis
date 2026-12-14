@@ -311,6 +311,13 @@ def tune_model(
     override = model_targets_for(cfg, data, TUNING_STAGE)
     past_covs, future_covs = _covariates(spec, data)
     score = _score_fn(cfg, data, stage_cfg, level_targets, settings.metric)
+    from strikecast.pipeline.tier_context import attach, tier_statics  # noqa: PLC0415
+
+    # tuning runs under the Global paradigm (F14); +tiers.mode=weekly rewrites
+    # the tier static at every refit, as in the cv/test stages.
+    statics = tier_statics(
+        cfg, data.region_names, data.bundle.target_full, data.activity_by_region
+    )
 
     owns_tracker = tracker is None
     tracker = tracker if tracker is not None else make_tracker(cfg)
@@ -328,7 +335,11 @@ def tune_model(
         seed_everything(int(cfg.seeds.tuning_seed))
         ctx = make_run_context(cfg, model_name, int(cfg.seeds.tuning_seed), data)
         preset, per_fold_pruning = trial_protocol(spec)
-        forecaster = make_forecaster(cfg, spec, model_name, dict(params), ctx, preset=preset)
+        forecaster = attach(
+            make_forecaster(cfg, spec, model_name, dict(params), ctx, preset=preset),
+            statics,
+            data.region_names,
+        )
         if not per_fold_pruning:
             # B7: the RNN objective -- all folds, one score, no trial.report.
             engine = ExpandingWindowBacktest(backtest_cfg, _transform(), hooks=[])
