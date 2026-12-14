@@ -64,6 +64,7 @@ __all__ = [
     "SplitConfig",
     "StageConfig",
     "StoreConfig",
+    "TiersConfig",
     "TrackingConfig",
     "TransformConfig",
     "TuningConfig",
@@ -1119,6 +1120,32 @@ class SensitivityConfig(BaseModel):
         return self.future_covariate_lags is not None or self.feature_space is not None
 
 
+class TiersConfig(BaseModel):
+    """Point-in-time activity tiers (peer-review revision, December 2026).
+
+    Unset (``ExperimentConfig.tiers is None``) is the thesis: one static tier
+    per oblast from ``regions_activity_cat.json``, cut on the full 847-day
+    window. Set it from the command line with ``+tiers.mode=weekly`` to
+    recompute the tier at every refit from strike days before the cutoff
+    (:mod:`strikecast.data.tiers`): the ``Activity_Level`` static covariate is
+    rewritten, the Activity paradigm regroups, the feature selector sees the
+    tiers at its own fit cutoff, and Chronos-2 gets no tier input.
+
+    ``transform`` and ``k`` fix the rule: exact 1D k-means with ``k`` clusters
+    on ``arcsin(sqrt(share of strike days))`` (decided 2026-12-14). ``sqrt`` and
+    ``none`` exist for the robustness check only.
+
+    The tier-0 filter of ``build_panel`` (``data.activity_min_level``) and the
+    per-tier reporting strata keep the static map; both are disclosed.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["weekly"] = "weekly"
+    transform: Literal["asin", "sqrt", "none"] = "asin"
+    k: int = Field(default=3, ge=2)
+
+
 class ExperimentConfig(BaseModel):
     """One experiment family, fully resolved.
 
@@ -1178,13 +1205,26 @@ class ExperimentConfig(BaseModel):
     #: ``config.yaml`` snapshots are unchanged. Set from the command line with
     #: ``+sensitivity.future_covariate_lags=[8,7]``.
     sensitivity: SensitivityConfig | None = None
+    #: Point-in-time activity tiers (:class:`TiersConfig`). ``None`` is the
+    #: thesis (static tiers) and is left out of every dump, so the stage
+    #: identity, the feature hash and the ``config.yaml`` snapshot of every
+    #: run that does not set it are unchanged. ``+tiers.mode=weekly`` sets it.
+    tiers: TiersConfig | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unset_sensitivity(self, handler: Any) -> Any:
         data = handler(self)
-        if self.sensitivity is None and isinstance(data, dict):
-            data.pop("sensitivity", None)
+        if isinstance(data, dict):
+            if self.sensitivity is None:
+                data.pop("sensitivity", None)
+            if self.tiers is None:
+                data.pop("tiers", None)
         return data
+
+    @property
+    def weekly_tiers(self) -> bool:
+        """Whether tiers are recomputed at every refit (:class:`TiersConfig`)."""
+        return self.tiers is not None
 
     # ------------------------------------------------------------------ #
     # derived views
