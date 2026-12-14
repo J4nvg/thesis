@@ -281,6 +281,9 @@ def _tracking_overrides(args: argparse.Namespace) -> list[str]:
         out.append(f"tracking.entity={args.wandb_entity}")
     if args.wandb_tag:
         out.append("tracking.tags=[" + ",".join(args.wandb_tag) + "]")
+    if getattr(args, "weekly_tiers", False):
+        # peer-review revision (Dec 2026): tiers recomputed at every refit
+        out.append("+tiers.mode=weekly")
     return out
 
 
@@ -1305,6 +1308,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="W&B entity (user or team) for every job (tracking.entity=...)")
     p.add_argument("--wandb-tag", action="append", default=[],
                    help="extra W&B tag for every job; repeatable (tracking.tags=[...])")
+    p.add_argument("--weekly-tiers", action="store_true",
+                   help="point-in-time activity tiers recomputed at every refit "
+                        "(+tiers.mode=weekly on every job); needs its own --store-root")
     p.add_argument("--time-table", type=Path, default=None,
                    help=f"JSON time overrides (default {TIME_TABLE_FILE} when present)")
     p.add_argument("--long-threshold", type=float, default=LONG_THRESHOLD_H,
@@ -1354,6 +1360,11 @@ def options_from(args: argparse.Namespace) -> Options:
     experiments = [e for e in args.experiments.split(",") if e]
     if runs is not None:
         experiments = [e for e in experiments if any(r[0] == e for r in runs)]
+    if args.weekly_tiers and store_root in (DEFAULT_STORE, VERIFY_STORE):
+        raise SystemExit(
+            "--weekly-tiers must not share a store with the static-tier runs: pass "
+            "--store-root (e.g. runs_publication_weekly_tiers)"
+        )
     return Options(
         seeds=[int(s) for s in args.seeds.split(",") if s],
         experiments=experiments,
