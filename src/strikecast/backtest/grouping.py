@@ -57,6 +57,7 @@ Behaviour-preservation notes (plan §6):
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -64,6 +65,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from darts import TimeSeries
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "Group",
@@ -285,6 +288,11 @@ class TierRegroupingForecaster:
             fitted.append((group, inner))
         self._fitted = fitted
         self.history.append((cutoff, {g.label: list(g.indices) for g in groups}))
+        logger.info(
+            "activity regroup at %s: %s",
+            getattr(cutoff, "date", lambda: cutoff)(),
+            {g.label: [self.region_names[i] for i in g.indices] for g in groups},
+        )
 
     def predict(
         self, n: int, context_series: list[TimeSeries], *, cutoff: Any
