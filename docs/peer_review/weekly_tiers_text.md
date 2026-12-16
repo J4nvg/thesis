@@ -38,10 +38,13 @@ Optional robustness clause, end of the paragraph or in a footnote:
 > The activity tier, used as a static covariate and to form the Activity
 > groups, is recomputed at each weekly retraining from data available at that
 > point, so a region can change tier, and therefore Activity group, during the
-> backtest; in the test period this happened [TBD: 5] times, for [TBD: Kyiv,
-> Chernihiv and Kharkiv].
+> backtest; in the test period this happened five times, for Kyiv,
+> Chernihiv and Kharkiv.
 
-(Point-in-time count from the tier rule alone; confirm against the run logs.)
+(Confirmed from the rerun logs, 2026-12-16: test refits 2024-08-05 to
+2025-01-13 move Kyiv 1→2 (2 Sep), 2→1 (16 Sep), 1→2 (7 Oct), and
+Chernihiv and Kharkiv 2→3 (2 Dec), so the last test weeks have the paper's
+tiers. Validation adds two moves, Kyiv 1→2 (15 Jun) and back (22 Jun).)
 
 ## (c) Reviewer reply
 
@@ -57,8 +60,8 @@ Optional robustness clause, end of the paragraph or in a footnote:
 > oblasts on noise. Up to second order this is the same as maximum-likelihood
 > clustering under a binomial model (Banerjee et al., 2005, JMLR 6), and both
 > give identical tiers here. On the full window the rule reproduces the
-> original tiers exactly; during the test period [TBD: three] oblasts change
-> tier for some weeks. The feature selector is fit with the tiers at the end of
+> original tiers exactly; during the test period three oblasts (Kyiv, Chernihiv and
+> Kharkiv) sit in a lower tier for part of the period. The feature selector is fit with the tiers at the end of
 > its training window, and Chronos-2, which is fit once, receives no tier input.
 > All models were re-tuned and re-evaluated. [TBD: effect on the headline
 > results, e.g. "The pooled Skill Scores change by at most x, the rankings in
