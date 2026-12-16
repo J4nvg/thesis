@@ -5,16 +5,16 @@
     "evidence": "pilot 2026-09-27: chronos2/chronos2_zero_shot 4.9 s/fold x 164 x 1.5"
   },
   "test/catboost/cpu/activity": {
-    "hours": 0.75,
-    "evidence": "pilot 2026-09-27: count/catboost_poisson 7.9 s/fold x 164 x 1.5"
+    "hours": 1.5,
+    "evidence": "Sept run: count/catboost_poisson activity hit 0.75 h, retry 0.75 h; weekly run hit 0.75 h (2026-12-15)"
   },
   "test/catboost/cpu/global": {
     "hours": 0.5,
     "evidence": "pilot 2026-09-27: count/catboost_poisson 4.4 s/fold x 164 x 1.5"
   },
   "test/catboost/cpu/local": {
-    "hours": 2.75,
-    "evidence": "pilot 2026-09-27: count/catboost_tweedie 38.9 s/fold x 164 x 1.5"
+    "hours": 6.0,
+    "evidence": "Sept run: count/catboost_poisson local hit 2.75 h, retry 3.53 h; weekly run hit 2.75 h twice (2026-12-15)"
   },
   "test/gru/gpu/activity": {
     "hours": 0.5,
@@ -101,12 +101,12 @@
     "evidence": "pilot 2026-09-27: diff/xgboost 39.4 s/fold x 164 x 1.5"
   },
   "cv/hurdle/cpu/activity": {
-    "hours": 1.75,
-    "evidence": "pilot 2026-09-27: hurdle/hurdle 52.8 s/fold x 79 x 1.5"
+    "hours": 3.5,
+    "evidence": "Sept run: hurdle activity cv hit 1.75 h, retry 1.85 h; weekly run hit 1.75 h (2026-12-15)"
   },
   "test/hurdle/cpu/activity": {
-    "hours": 4.25,
-    "evidence": "pilot 2026-09-27: hurdle/hurdle 59.6 s/fold x 164 x 1.5"
+    "hours": 8.0,
+    "evidence": "Sept run: hurdle activity test 4.38 h against a 4.25 h class"
   },
   "cv/hurdle/cpu/global": {
     "hours": 1.25,
