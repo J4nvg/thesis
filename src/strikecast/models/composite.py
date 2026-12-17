@@ -41,6 +41,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+import joblib
 import numpy as np
 from darts import TimeSeries
 
@@ -274,16 +275,21 @@ class HurdleForecaster:
             ctx_c = self.restatic(ctx_c, self._tier_cutoff)
             ctx_r = self.restatic(ctx_r, self._tier_cutoff)
 
-        preds_c = list(
-            self._clf.predict(
-                n=n,
-                series=ctx_c,
-                past_covariates=self.clf_past,
-                future_covariates=self.clf_future,
-                predict_likelihood_parameters=True,
-                show_warnings=False,
+        # The SPE classifier averages its trees' probabilities with
+        # joblib.Parallel; threads give the same numbers as loky processes
+        # and avoid loky's intermittent worker crash on the cluster
+        # (`_SemLock._rebuild ... FileNotFoundError`, jobs 64812/77013/77315).
+        with joblib.parallel_config(backend="threading"):
+            preds_c = list(
+                self._clf.predict(
+                    n=n,
+                    series=ctx_c,
+                    past_covariates=self.clf_past,
+                    future_covariates=self.clf_future,
+                    predict_likelihood_parameters=True,
+                    show_warnings=False,
+                )
             )
-        )
 
         if self._use_dummy:
             # cell 34: the dummy regression prediction is built on the
@@ -457,14 +463,15 @@ class MultiTargetClassifierForecaster:
             pred_series_d = [ts.drop_after(cutoff) for ts in targets]
             if self.restatic is not None:
                 pred_series_d = self.restatic(pred_series_d, self._tier_cutoff)
-            preds_d = model.predict(
-                n=n,
-                series=pred_series_d,
-                past_covariates=self.past_by_key[key],
-                future_covariates=self.future_by_key[key],
-                predict_likelihood_parameters=True,
-                show_warnings=False,
-            )
+            with joblib.parallel_config(backend="threading"):  # see HurdleForecaster.predict
+                preds_d = model.predict(
+                    n=n,
+                    series=pred_series_d,
+                    past_covariates=self.past_by_key[key],
+                    future_covariates=self.future_by_key[key],
+                    predict_likelihood_parameters=True,
+                    show_warnings=False,
+                )
             out[key] = [
                 pred_d.univariate_component(pred_d.n_components - 1) for pred_d in preds_d
             ]
